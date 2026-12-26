@@ -70,6 +70,18 @@ test/transfer.sh rutorrent-test
 
 The transfer test uses two rTorrent processes on isolated loopback. It compares a 1 MiB download with its source and checks that the completed torrent survives a restart.
 
+### Recover a failed publication
+
+If Forgejo pushed the Git tag but Docker Hub publication failed, the daily check will see the updated pins and skip that release. Once the issue is fixed, push the next unused revision on the same commit. For example, to retry a failed `r0` release as `r1`, run
+
+```sh
+git fetch origin --tags
+git tag v5.3.30-v0.16.32-r1 v5.3.30-v0.16.32-r0
+git push origin refs/tags/v5.3.30-v0.16.32-r1
+```
+
+This rebuilds and tests both architectures before updating `unstable`. Skip the retry if a newer release has already replaced it.
+
 ## Volumes
 
 - `/downloads`: Default download location for torrents
