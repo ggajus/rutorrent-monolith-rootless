@@ -53,6 +53,23 @@ v5.3.1-v0.16.11-r1
 
 The `latest` tag points to the latest tested stable version. The `unstable` tag points to the newest ruTorrent/rTorrent combination, which may not be reliable.
 
+## Release checks
+
+Forgejo checks upstream releases daily at 04:17 UTC. When either version increases, both architectures must pass the smoke and transfer tests. Release builds are staged on Docker Hub by digest so the tests run against the exact images used for publication.
+
+The scheduled job needs permission to push to `main` and create tags. It commits both pins together, creates an `r0` tag and publishes the version and `unstable`. To promote a tested release, run **Promote Docker Image** with its version tag as the source and `latest` as the target.
+
+Run the checks locally from the repository root with Docker or set `DOCKER=podman` for the container tests.
+
+```sh
+test/update.sh
+docker build -t rutorrent-test .
+test/smoke.sh rutorrent-test
+test/transfer.sh rutorrent-test
+```
+
+The transfer test uses two rTorrent processes on isolated loopback. It compares a 1 MiB download with its source and checks that the completed torrent survives a restart.
+
 ## Volumes
 
 - `/downloads`: Default download location for torrents
