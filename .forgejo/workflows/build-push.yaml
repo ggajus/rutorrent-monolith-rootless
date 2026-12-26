@@ -1,6 +1,7 @@
 name: Build and Push Docker Image
 
 on:
+  workflow_dispatch:
   schedule:
     - cron: "17 4 * * *"
   push:
@@ -27,7 +28,9 @@ jobs:
   prepare:
     name: Check release versions
     runs-on: docker-amd64
-    if: ${{ forgejo.event_name != 'pull_request' || forgejo.actor == 'gajus' }}
+    if: >-
+      (forgejo.event_name != 'pull_request' || forgejo.actor == 'gajus') &&
+      (forgejo.event_name != 'workflow_dispatch' || forgejo.ref == 'refs/heads/main')
     outputs:
       update: ${{ steps.check.outputs.update }}
     steps:
@@ -38,7 +41,7 @@ jobs:
       - name: Test release detection
         run: test/update.sh
       - name: Check upstream releases
-        if: forgejo.event_name == 'schedule'
+        if: forgejo.event_name == 'schedule' || forgejo.event_name == 'workflow_dispatch'
         id: check
         run: |
           set -eu
@@ -49,7 +52,9 @@ jobs:
   build:
     name: Build and test ${{ matrix.arch }}
     needs: prepare
-    if: success() && (forgejo.event_name != 'schedule' || needs.prepare.outputs.update != '')
+    if: >-
+      needs.prepare.result == 'success' &&
+      (forgejo.event_name == 'push' || forgejo.event_name == 'pull_request' || needs.prepare.outputs.update != '')
     env:
       UPDATE: ${{ needs.prepare.outputs.update }}
       LOCAL_IMAGE: rutorrent-test:${{ forgejo.run_id }}-${{ matrix.arch }}
@@ -81,7 +86,7 @@ jobs:
         uses: docker/setup-buildx-action@v4
 
       - name: Log into Docker Hub
-        if: forgejo.ref_type == 'tag' || forgejo.event_name == 'schedule'
+        if: forgejo.ref_type == 'tag' || needs.prepare.outputs.update != ''
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
@@ -93,7 +98,7 @@ jobs:
           rm -rf "${BUILDX_CACHE_NEW_DIR}-${{ matrix.arch }}"
 
       - name: Build local test image
-        if: forgejo.ref_type != 'tag' && forgejo.event_name != 'schedule'
+        if: forgejo.ref_type != 'tag' && needs.prepare.outputs.update == ''
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -105,7 +110,7 @@ jobs:
           cache-to: type=local,dest=${{ env.BUILDX_CACHE_NEW_DIR }}-${{ matrix.arch }},mode=max
 
       - name: Build and stage release image by digest
-        if: forgejo.ref_type == 'tag' || forgejo.event_name == 'schedule'
+        if: forgejo.ref_type == 'tag' || needs.prepare.outputs.update != ''
         id: build
         uses: docker/build-push-action@v7
         with:
@@ -135,7 +140,7 @@ jobs:
         run: test/transfer.sh "$TEST_IMAGE"
 
       - name: Export tested image digest
-        if: forgejo.ref_type == 'tag' || forgejo.event_name == 'schedule'
+        if: forgejo.ref_type == 'tag' || needs.prepare.outputs.update != ''
         shell: sh
         run: |
           set -eu
@@ -145,7 +150,7 @@ jobs:
           touch "/tmp/digests/${digest}"
 
       - name: Upload tested image digest
-        if: forgejo.ref_type == 'tag' || forgejo.event_name == 'schedule'
+        if: forgejo.ref_type == 'tag' || needs.prepare.outputs.update != ''
         uses: https://code.forgejo.org/forgejo/upload-artifact@v4
         with:
           name: digests-${{ matrix.arch }}
@@ -167,9 +172,7 @@ jobs:
 
   publish:
     name: Publish multi-arch manifest
-    if: >-
-      success() && (forgejo.ref_type == 'tag' ||
-      (forgejo.event_name == 'schedule' && needs.prepare.outputs.update != ''))
+    if: needs.build.result == 'success' && (forgejo.ref_type == 'tag' || needs.prepare.outputs.update != '')
     needs: [prepare, build]
     env:
       RELEASE: ${{ needs.prepare.outputs.update || forgejo.ref_name }}
@@ -199,10 +202,10 @@ jobs:
 
       - name: Check out repository
         uses: actions/checkout@v7
-        if: forgejo.event_name == 'schedule'
+        if: needs.prepare.outputs.update != ''
 
       - name: Commit and tag tested versions
-        if: forgejo.event_name == 'schedule'
+        if: needs.prepare.outputs.update != ''
         run: |
           set -eu
           scripts/update.sh "$RELEASE"

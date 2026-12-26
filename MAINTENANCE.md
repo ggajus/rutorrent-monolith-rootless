@@ -17,6 +17,8 @@ The updater test uses simulated releases. The smoke test checks startup, version
 
 The [Forgejo workflow](.forgejo/workflows/build-push.yaml) checks upstream releases daily at 04:17 UTC. It needs permission to push to `main` and create tags, plus the `DOCKER_USERNAME` and `DOCKER_PASSWORD` secrets for Docker Hub.
 
+**To run the same check now**, open **Actions → Build and Push Docker Image → Run workflow** and select `main`. Other refs are skipped. A manual run publishes to `unstable` if an update passes all checks.
+
 1. [Check for newer versions](scripts/update.sh) of ruTorrent and rTorrent. A new rTorrent version also needs a matching libtorrent tag. If both pins are current, skip the build.
 2. Stage the amd64 and arm64 images on Docker Hub by digest. Run both container tests against each staged image.
 3. Once both architectures pass, commit the Dockerfile and push the commit and `v<ruTorrent>-v<rTorrent>-r0` tag together.
