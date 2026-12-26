@@ -19,7 +19,7 @@ podman compose up -d
 
 For Docker, remove the Podman-specific `userns_mode` line from `compose.yml` and use `docker compose up -d` for the last step. Both directories must be writable by the container user.
 
-Open [ruTorrent](http://localhost:8080).
+Once started, ruTorrent is accessible at <http://localhost:8080>.
 
 ## Image tags
 
