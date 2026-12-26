@@ -1,6 +1,8 @@
 name: Build and Push Docker Image
 
 on:
+  schedule:
+    - cron: "17 4 * * *"
   push:
     branches:
       - 'release/**'
@@ -22,9 +24,35 @@ env:
   DOCKER_BUILD_RECORD_UPLOAD: "false"
 
 jobs:
-  build:
-    name: Build ${{ matrix.arch }}
+  prepare:
+    name: Check release versions
+    runs-on: docker-amd64
     if: ${{ forgejo.event_name != 'pull_request' || forgejo.actor == 'gajus' }}
+    outputs:
+      update: ${{ steps.check.outputs.update }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test release detection
+        run: test/update.sh
+      - name: Check upstream releases
+        if: forgejo.event_name == 'schedule'
+        id: check
+        run: |
+          set -eu
+          update=$(scripts/update.sh)
+          echo "Release candidate: ${update:-already up to date}"
+          echo "update=$update" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build and test ${{ matrix.arch }}
+    needs: prepare
+    if: success() && (forgejo.event_name != 'schedule' || needs.prepare.outputs.update != '')
+    env:
+      UPDATE: ${{ needs.prepare.outputs.update }}
+      LOCAL_IMAGE: rutorrent-test:${{ forgejo.run_id }}-${{ matrix.arch }}
     strategy:
       fail-fast: false
       matrix:
@@ -37,21 +65,23 @@ jobs:
     runs-on: ${{ matrix.runner }}
 
     steps:
-      - name: Checkout repository
+      - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      - name: Set Docker tag
-        id: tag
-        shell: sh
+      - name: Apply upstream versions
+        if: needs.prepare.outputs.update != ''
         run: |
           set -eu
-          echo "tag=${IMAGE_NAME}:ci-${{ matrix.arch }}" >> "$GITHUB_OUTPUT"
+          scripts/update.sh "$UPDATE"
+          git diff -- Dockerfile
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
       - name: Log into Docker Hub
-        if: forgejo.ref_type == 'tag'
+        if: forgejo.ref_type == 'tag' || forgejo.event_name == 'schedule'
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
@@ -62,20 +92,20 @@ jobs:
           mkdir -p "${BUILDX_CACHE_DIR}-${{ matrix.arch }}"
           rm -rf "${BUILDX_CACHE_NEW_DIR}-${{ matrix.arch }}"
 
-      - name: Build Docker image
-        if: forgejo.ref_type != 'tag'
+      - name: Build local test image
+        if: forgejo.ref_type != 'tag' && forgejo.event_name != 'schedule'
         uses: docker/build-push-action@v7
         with:
           context: .
           file: Dockerfile
-          push: false
-          tags: ${{ steps.tag.outputs.tag }}
+          load: true
+          tags: ${{ env.LOCAL_IMAGE }}
           platforms: linux/${{ matrix.arch }}
           cache-from: type=local,src=${{ env.BUILDX_CACHE_DIR }}-${{ matrix.arch }}
           cache-to: type=local,dest=${{ env.BUILDX_CACHE_NEW_DIR }}-${{ matrix.arch }},mode=max
 
-      - name: Build and push Docker image by digest
-        if: forgejo.ref_type == 'tag'
+      - name: Build and stage release image by digest
+        if: forgejo.ref_type == 'tag' || forgejo.event_name == 'schedule'
         id: build
         uses: docker/build-push-action@v7
         with:
@@ -86,8 +116,26 @@ jobs:
           cache-from: type=local,src=${{ env.BUILDX_CACHE_DIR }}-${{ matrix.arch }}
           cache-to: type=local,dest=${{ env.BUILDX_CACHE_NEW_DIR }}-${{ matrix.arch }},mode=max
 
-      - name: Export digest
-        if: forgejo.ref_type == 'tag'
+      - name: Prepare test image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -eu
+          image="$LOCAL_IMAGE"
+          if [ -n "$DIGEST" ]; then
+            image="$IMAGE_NAME@$DIGEST"
+            docker pull "$image"
+          fi
+          echo "TEST_IMAGE=$image" >> "$GITHUB_ENV"
+
+      - name: Run smoke tests
+        run: test/smoke.sh "$TEST_IMAGE"
+
+      - name: Run torrent transfer and restart test
+        run: test/transfer.sh "$TEST_IMAGE"
+
+      - name: Export tested image digest
+        if: forgejo.ref_type == 'tag' || forgejo.event_name == 'schedule'
         shell: sh
         run: |
           set -eu
@@ -96,8 +144,8 @@ jobs:
           digest="${digest#sha256:}"
           touch "/tmp/digests/${digest}"
 
-      - name: Upload digest
-        if: forgejo.ref_type == 'tag'
+      - name: Upload tested image digest
+        if: forgejo.ref_type == 'tag' || forgejo.event_name == 'schedule'
         uses: https://code.forgejo.org/forgejo/upload-artifact@v4
         with:
           name: digests-${{ matrix.arch }}
@@ -105,7 +153,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - name: Promote local Buildx cache
+      - name: Update local Buildx cache
         if: ${{ success() }}
         run: |
           if [ -d "${BUILDX_CACHE_NEW_DIR}-${{ matrix.arch }}" ]; then
@@ -113,11 +161,18 @@ jobs:
             mv "${BUILDX_CACHE_NEW_DIR}-${{ matrix.arch }}" "${BUILDX_CACHE_DIR}-${{ matrix.arch }}"
           fi
 
+      - name: Remove local test image
+        if: always() && env.TEST_IMAGE != ''
+        run: docker image rm "$TEST_IMAGE" >/dev/null || true
+
   publish:
     name: Publish multi-arch manifest
-    if: forgejo.ref_type == 'tag'
-    needs:
-      - build
+    if: >-
+      success() && (forgejo.ref_type == 'tag' ||
+      (forgejo.event_name == 'schedule' && needs.prepare.outputs.update != ''))
+    needs: [prepare, build]
+    env:
+      RELEASE: ${{ needs.prepare.outputs.update || forgejo.ref_name }}
     runs-on: docker-amd64
 
     steps:
@@ -137,7 +192,27 @@ jobs:
           pattern: digests-*
           merge-multiple: true
 
-      - name: Publish manifests
+      - name: Require both architecture digests
+        run: |
+          set -- /tmp/digests/*
+          [ "$#" -eq 2 ]
+
+      - name: Check out repository
+        uses: actions/checkout@v7
+        if: forgejo.event_name == 'schedule'
+
+      - name: Commit and tag tested versions
+        if: forgejo.event_name == 'schedule'
+        run: |
+          set -eu
+          scripts/update.sh "$RELEASE"
+          git config user.name "Forgejo Actions"
+          git config user.email "actions@noreply.codeberg.org"
+          git commit -m "Update ruTorrent and rTorrent to $RELEASE" -- Dockerfile
+          git tag "$RELEASE"
+          git push --atomic origin HEAD:refs/heads/main "refs/tags/$RELEASE"
+
+      - name: Publish version and unstable tags
         shell: sh
         run: |
           set -eu
@@ -150,11 +225,11 @@ jobs:
 
           # shellcheck disable=SC2086
           docker buildx imagetools create \
-            -t "${IMAGE_NAME}:${{ forgejo.ref_name }}" \
+            -t "${IMAGE_NAME}:${RELEASE}" \
             -t "${IMAGE_NAME}:unstable" \
             $sources
 
       - name: Inspect published manifests
         run: |
-          docker buildx imagetools inspect "${IMAGE_NAME}:${{ forgejo.ref_name }}"
+          docker buildx imagetools inspect "${IMAGE_NAME}:${RELEASE}"
           docker buildx imagetools inspect "${IMAGE_NAME}:unstable"

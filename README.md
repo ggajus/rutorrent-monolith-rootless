@@ -1,82 +1,52 @@
 # rutorrent-monolith-rootless
 
-A lightweight, fully rootless Podman/Docker container running rTorrent and ruTorrent. This container runs entirely as a non-root user without any initialization processes that start as root and drop privileges, in contrast to alternatives that use init systems like s6-overlay.
+[![Download size of latest on amd64](https://img.shields.io/docker/image-size/ggajus/rutorrent-monolith-rootless/latest?arch=amd64&label=latest%20download%20%28amd64%29)](https://hub.docker.com/r/ggajus/rutorrent-monolith-rootless/tags?name=latest)
+[![Download size of unstable on amd64](https://img.shields.io/docker/image-size/ggajus/rutorrent-monolith-rootless/unstable?arch=amd64&label=unstable%20download%20%28amd64%29)](https://hub.docker.com/r/ggajus/rutorrent-monolith-rootless/tags?name=unstable)
 
-> **Note:** Active development, issues, and pull requests for this project are hosted on [Codeberg](https://codeberg.org/gajus/rutorrent-monolith-rootless). The GitHub repository is maintained solely as an automated mirror.
+A small, rootless rTorrent and ruTorrent container for Podman and Docker on `linux/amd64` and `linux/arm64`.
+Every process runs as `ops` (UID 1000) from startup.
 
-## Features
+## Quick start
 
-- **Fully Rootless**: runs as user `ops` (UID 1000) from container start
-- **Configurable rtorrent.rc**: a minimal default configuration imports `rutorrent.custom` from `/config`
-- **Persistent RuTorrent and plugin settings**: all ruTorrent state data resides under `/config/rutorrent`
-- **Tiny Size**: rarely used plugins like `rutracker_check`, `_cloudflare` or `spectrogram` have been removed with their dependencies for a smaller image size (16 MB)
-- **Multi-Arch Images**: published for `linux/amd64` and `linux/arm64`
+The [Compose file](compose.yml) publishes the web UI on all interfaces with authentication off by default. Set [credentials](#authentication) before starting on a shared network.
 
-## Quick Start
-The built image can be downloaded from [Docker Hub](https://hub.docker.com/r/ggajus/rutorrent-monolith-rootless)
-
-### 1. Download Docker Compose File
-```bash
+```sh
 mkdir rutorrent-monolith && cd rutorrent-monolith
 wget https://codeberg.org/gajus/rutorrent-monolith-rootless/raw/branch/main/compose.yml
+mkdir -p volumes/config volumes/downloads
+podman compose up -d
 ```
 
-### 2. Create Required Mount Folders
-```bash
-mkdir -p ./volumes/config ./volumes/downloads
-```
+For Docker, remove the Podman-specific `userns_mode` line from `compose.yml` and use `docker compose up -d` for the last step. Both directories must be writable by the container user.
 
-### 3a. Start Using Podman Compose
-```bash
-podman compose up
-```
+Once started, ruTorrent is accessible at <http://localhost:8080>.
 
-### 3b. Start Using Docker Compose
-```bash
-docker compose up
-```
-ruTorrent is then reachable at `http://localhost:8080`.
+## Image tags
 
-## Image Tags
+| Tag | When to use it |
+| --- | --- |
+| `latest` | Recommended for everyday use. Manually promoted after testing. |
+| `unstable` | Try new releases as soon as automated checks pass. |
+| `v5.3.25-v0.16.28-r1` | Pin a specific ruTorrent version, rTorrent version and image revision. |
 
-Images are tagged using the format:
+## Storage and ports
 
-```text
-v<rutorrent-version>-v<rtorrent-version>-r<revision>
-```
+| Container path or port | Purpose |
+| --- | --- |
+| `/config` | rTorrent sessions, ruTorrent settings and plugin data |
+| `/downloads` | Downloaded files |
+| `8080/tcp` | ruTorrent web UI and XML-RPC |
+| `50000/tcp` | Incoming peer connections |
+| `6881/udp` | DHT |
 
-Example:
+To customize rTorrent, copy [rtorrent.custom](rtorrent.custom) to `volumes/config/rtorrent.custom` on the host and restart the container.
 
-```text
-v5.3.1-v0.16.11-r1
-```
+## Authentication
 
-The `latest` tag points to the latest tested stable version. The `unstable` tag points to the newest ruTorrent/rTorrent combination, which may not be reliable.
+Set both `HTTP_USERNAME` and `HTTP_PASSWORD` in the Compose file to enable HTTP Basic authentication. Set `AUTH_LEVEL` to `ALL` (default), `WEBUI` or `RPC2` to choose which endpoints require credentials.
 
-## Volumes
+## Project
 
-- `/downloads`: Default download location for torrents
-- `/config`: State directory (sessions, settings, state files)
+[Codeberg](https://codeberg.org/gajus/rutorrent-monolith-rootless) hosts development, issues and pull requests. GitHub is a mirror. See [Maintenance](MAINTENANCE.md) for tests and releases.
 
-## Ports
-- `6881 (UDP)`: rTorrent DHT
-- `8080`: ruTorrent web UI
-- `50000`: rTorrent incoming
-
-## Configuration
-
-- rTorrent config: `/etc/rtorrent.rc` (imports rutorrent.custom from /config)
-- ruTorrent config: `/var/www/rutorrent/conf/config.php`
-- Nginx config: `/etc/nginx/nginx.conf`
-
-The image includes a minimal rTorrent rc configuration file. All further configuration should be be done through `/config/rtorrent.custom` mounted from the host. A template is provided at the root of this repo.
-
-### Environment Variables
-| Variable | Description | Default |
-| :--- | :--- | :--- |
-| `HTTP_USERNAME` | Username for HTTP Basic Authentication. | (None) |
-| `HTTP_PASSWORD` | Password for HTTP Basic Authentication. | (None) |
-| `AUTH_LEVEL` | HTTP Basic Auth Scope: `WEBUI`, `RPC2`, or `ALL`. | ALL if credentials are set |
-
-## Credits
 Inspired by [CrazyMax’s rtorrent-rutorrent image](https://github.com/crazy-max/docker-rtorrent-rutorrent) and [home-operations containers](https://github.com/home-operations/containers).
